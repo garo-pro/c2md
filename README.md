@@ -71,6 +71,7 @@ Settings live in `~/.claude/c2md.json`, or wherever `$C2MD_CONFIG` points. Every
 | `include_thinking` | `false` | Add the model's thinking blocks in a collapsed section. |
 | `output_dir` | `""` | Where pages are written. Empty means `c2md` inside the system temp directory. |
 | `file_mode` | `"overwrite"` | `overwrite` keeps one page per session; `timestamped` writes a new file per turn, building a history. |
+| `history` | `20` | How many earlier answers of the session to keep below the newest one, each collapsed under a heading that quotes its prompt. `0` shows only the newest. Applies to `overwrite` mode; `timestamped` already keeps a page per answer. |
 | `browser` | `""` | Command to launch. Empty means the OS default handler. |
 | `theme` | `"auto"` | `auto`, `light` or `dark`. Auto follows the system setting. |
 | `title` | `"Claude Code"` | Page title and header text when the session has no name yet, or `session_title` is off. |
@@ -116,6 +117,12 @@ The server already knows, because a closed tab drops its event stream, so it cou
 Two things keep that from firing when it should not. A tab is given twenty seconds to start up and attach before its absence counts, so answering two questions in quick succession does not open a second tab for the first one. And an event stream is detected as gone within a fifth of a second rather than at the next keepalive, so the count the hook reads is about the tab as it is now.
 
 The check is only made when the answer is one a live page would have refreshed into: under `file://`, or with `live_reload` off, nothing can tell an open tab from a closed one, and under `file_mode: timestamped` every turn is a new page that no existing tab was showing anyway. In those cases the tab is assumed to still be open, because a wrong guess costs a tab you did not ask for.
+
+### Earlier answers
+
+In `overwrite` mode a session has one page and every answer rewrites it, so a new answer used to replace the one you were reading. The page now keeps the session's earlier answers below the newest, under a "Previous responses" heading, newest first. Each is collapsed behind its own heading, which quotes the first line of the prompt that started it and the time it was answered, so the list stays short and a screen reader's heading navigation walks it. An answer you have expanded stays expanded when the next one arrives.
+
+Each answer is stored, already rendered, in `<session>.history.json` next to the page, which keeps the cost of a turn flat however long the session runs: only the newest answer is ever rendered. The file is keyed by the turn's prompt, so a turn that ends twice — a Stop hook that sends Claude back to work, say — replaces its entry rather than listing itself under itself. `history` caps how many are kept.
 
 ### Everything that has been rendered
 

@@ -4,6 +4,7 @@
 
 mod browser;
 mod config;
+mod history;
 mod install;
 mod render;
 mod server;
@@ -134,7 +135,18 @@ fn run_hook() {
     // Liveness has to be settled before rendering, because it decides whether the page carries a reload timer.
     let port = if cfg.live_reload { ensure_server(&cfg, &dir) } else { None };
 
-    let meta = render::PageMeta { cwd, epoch_ms: epoch_ms(), live: port.is_some() };
+    // Earlier answers are kept only where they would otherwise be lost: a timestamped page per turn already keeps each one.
+    let history_path = match (&answer.turn_id, cfg.file_mode, cfg.history) {
+        (Some(_), FileMode::Overwrite, keep) if keep > 0 => Some(history::path(&dir, &slug(session))),
+        _ => None,
+    };
+    let previous = match (&history_path, &answer.turn_id) {
+        (Some(p), Some(id)) => history::earlier(history::load(p), id, cfg.history),
+        _ => Vec::new(),
+    };
+
+    let now = epoch_ms();
+    let meta = render::PageMeta { cwd, epoch_ms: now, live: port.is_some(), previous: &previous };
     let page = render::page(&answer, &cfg, &meta);
     let render_us = page.render_us;
 
@@ -145,6 +157,11 @@ fn run_hook() {
         return;
     }
     let write_us = t_write.elapsed().as_micros();
+
+    if let (Some(path), Some(id)) = (&history_path, &answer.turn_id) {
+        let current = history::Entry { id: id.clone(), epoch_ms: now, prompt: answer.prompt.clone(), html: page.answer_html };
+        let _ = history::record(path, current, previous);
+    }
 
     // The served name is the file stem, not the session: in timestamped mode every turn is its own file, and the URL has to name the one just written.
     let served = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| slug(session));
@@ -502,10 +519,11 @@ fn render_cmd(args: &[String]) -> Result<String, String> {
         prompt: None,
         model: None,
         session_title: None,
+        turn_id: None,
         bytes_read: 0,
     };
 
-    let meta = render::PageMeta { cwd: None, epoch_ms: epoch_ms(), live: false };
+    let meta = render::PageMeta { cwd: None, epoch_ms: epoch_ms(), live: false, previous: &[] };
     let page = render::page(&answer, &cfg, &meta);
 
     let out = output.unwrap_or_else(|| cfg.resolved_output_dir().join("render.html"));
@@ -564,7 +582,7 @@ fn bench_cmd(args: &[String]) -> Result<String, String> {
         bytes_read = answer.bytes_read;
 
         let t = Instant::now();
-        let meta = render::PageMeta { cwd: None, epoch_ms: epoch_ms(), live: false };
+        let meta = render::PageMeta { cwd: None, epoch_ms: epoch_ms(), live: false, previous: &[] };
         let page = render::page(&answer, &cfg, &meta);
         render.push(t.elapsed().as_micros());
         html_len = page.html.len();

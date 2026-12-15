@@ -7,6 +7,7 @@ use std::time::Instant;
 use pulldown_cmark::{html, Event, Options, Parser};
 
 use crate::config::{Config, Theme};
+use crate::history;
 use crate::server::VERSION_TOKEN;
 use crate::transcript::Answer;
 
@@ -42,11 +43,15 @@ pub struct PageMeta<'a> {
     pub epoch_ms: u64,
     /// Whether the page will be served over HTTP with a live event stream, which decides if the reload timer is needed at all.
     pub live: bool,
+    /// The session's earlier answers, newest first, listed collapsed below this one.
+    pub previous: &'a [history::Entry],
 }
 
 /// A finished page and how long building it took.
 pub struct Page {
     pub html: String,
+    /// This answer on its own, prompt included, which is what the history stores so a later page can list it without rendering it again.
+    pub answer_html: String,
     /// Microseconds spent turning the answer into HTML, which the footer also reports.
     pub render_us: u128,
 }
@@ -56,24 +61,10 @@ pub struct Page {
 /// The render is timed in here rather than by the caller because the footer quotes the figure. Substituting it afterwards meant a `replace` across the whole document, which would have rewritten the placeholder wherever it appeared — including inside an answer that happened to quote it.
 pub fn page(answer: &Answer, cfg: &Config, meta: &PageMeta) -> Page {
     let started = Instant::now();
-    let mut body = String::with_capacity(8 * 1024);
-
-    if let Some(prompt) = &answer.prompt {
-        body.push_str("<details class=\"prompt\"><summary>Prompt</summary>\n");
-        body.push_str(&markdown_to_html(prompt));
-        body.push_str("</details>\n");
-    }
-
-    for segment in &answer.segments {
-        if segment.thinking {
-            body.push_str("<details class=\"thinking\"><summary>Thinking</summary>\n");
-            body.push_str(&markdown_to_html(&segment.body));
-            body.push_str("</details>\n");
-        } else {
-            body.push_str(&markdown_to_html(&segment.body));
-            body.push('\n');
-        }
-    }
+    let answer_html = answer_html(answer);
+    let mut body = String::with_capacity(answer_html.len() + meta.previous.iter().map(|e| e.html.len() + 256).sum::<usize>());
+    body.push_str(&answer_html);
+    push_previous(&mut body, meta.previous);
 
     // The reload timer is the `file://` fallback only. A served page is told when something changed, so a timer would be pure waste.
     let refresh = if !meta.live && cfg.auto_refresh_secs > 0 {
@@ -156,6 +147,12 @@ details {{ border:1px solid var(--rule); border-radius:8px; padding:.5rem .9rem;
 details summary {{ cursor:pointer; font-size:.8rem; letter-spacing:.06em; text-transform:uppercase; color:var(--muted); font-weight:600; }}
 details[open] summary {{ margin-bottom:.6rem; }}
 details.thinking {{ opacity:.85; }}
+section.previous {{ margin-top:3rem; padding-top:.25rem; border-top:1px solid var(--rule); }}
+section.previous > h2 {{ font-size:.8rem; letter-spacing:.06em; text-transform:uppercase; color:var(--muted); margin:1rem 0; }}
+details.previous {{ background:none; margin:0 0 .75rem; }}
+details.previous > summary {{ text-transform:none; letter-spacing:0; font-size:1rem; color:var(--fg); font-weight:400; }}
+details.previous > summary h3 {{ display:inline; font-size:1rem; font-weight:600; margin:0; }}
+details.previous > summary time {{ font-size:.8rem; font-weight:400; color:var(--muted); margin-left:.5rem; white-space:nowrap; }}
 @keyframes c2md-flash {{ from {{ background: var(--code-bg); }} to {{ background: transparent; }} }}
 body.c2md-updated header time {{ animation: c2md-flash 1.2s ease-out; border-radius:4px; }}
 @media (prefers-reduced-motion: reduce) {{ body.c2md-updated header time {{ animation: none; }} }}
@@ -182,11 +179,11 @@ footer {{ margin-top:3rem; padding-top:.75rem; border-top:1px solid var(--rule);
   addEventListener("scroll", saveScroll, {{ passive: true }});
 
   function stamp(root) {{
-    var t = (root || document).querySelector("time[data-epoch]");
-    if (!t) return;
-    var d = new Date(Number(t.dataset.epoch));
-    t.textContent = d.toLocaleString(undefined, {{ dateStyle: "medium", timeStyle: "medium" }});
-    t.dateTime = d.toISOString();
+    (root || document).querySelectorAll("time[data-epoch]").forEach(function (t) {{
+      var d = new Date(Number(t.dataset.epoch));
+      t.textContent = d.toLocaleString(undefined, {{ dateStyle: "medium", timeStyle: "medium" }});
+      t.dateTime = d.toISOString();
+    }});
   }}
   stamp(document);
 
@@ -215,6 +212,11 @@ footer {{ margin-top:3rem; padding-top:.75rem; border-top:1px solid var(--rule);
       var header = doc.querySelector("header");
       var footer = doc.querySelector("footer");
       if (!next) return;
+
+      // Earlier answers someone has expanded stay expanded, so reading back through the session survives a new answer arriving.
+      var expanded = {{}};
+      document.querySelectorAll("details[data-turn][open]").forEach(function (d) {{ expanded[d.dataset.turn] = true; }});
+      next.querySelectorAll("details[data-turn]").forEach(function (d) {{ if (expanded[d.dataset.turn]) d.open = true; }});
 
       document.querySelector("main").replaceWith(next);
       if (header) document.querySelector("header").replaceWith(header);
@@ -265,7 +267,51 @@ footer {{ margin-top:3rem; padding-top:.75rem; border-top:1px solid var(--rule);
         highlight = highlight,
     );
 
-    Page { html, render_us }
+    Page { html, answer_html, render_us }
+}
+
+/// One answer as HTML: the prompt that started it, collapsed, then everything the turn said.
+fn answer_html(answer: &Answer) -> String {
+    let mut body = String::with_capacity(8 * 1024);
+
+    if let Some(prompt) = &answer.prompt {
+        body.push_str("<details class=\"prompt\"><summary>Prompt</summary>\n");
+        body.push_str(&markdown_to_html(prompt));
+        body.push_str("</details>\n");
+    }
+
+    for segment in &answer.segments {
+        if segment.thinking {
+            body.push_str("<details class=\"thinking\"><summary>Thinking</summary>\n");
+            body.push_str(&markdown_to_html(&segment.body));
+            body.push_str("</details>\n");
+        } else {
+            body.push_str(&markdown_to_html(&segment.body));
+            body.push('\n');
+        }
+    }
+    body
+}
+
+/// Lists the session's earlier answers under the newest one, each collapsed behind a heading that quotes its prompt.
+///
+/// The heading sits inside the `<summary>`, which HTML allows, so a screen reader's heading navigation walks the list and the summary still toggles the answer open.
+fn push_previous(body: &mut String, previous: &[history::Entry]) {
+    if previous.is_empty() {
+        return;
+    }
+    body.push_str("<section class=\"previous\" aria-labelledby=\"c2md-previous\">\n<h2 id=\"c2md-previous\">Previous responses</h2>\n");
+    for entry in previous {
+        let headline = entry.prompt.as_deref().map(|p| history::headline(p, 90)).filter(|h| !h.is_empty());
+        body.push_str(&format!(
+            "<details class=\"previous\" data-turn=\"{id}\"><summary><h3>{headline} <time data-epoch=\"{epoch}\"></time></h3></summary>\n{html}</details>\n",
+            id = escape(&entry.id),
+            headline = escape(headline.as_deref().unwrap_or("Response")),
+            epoch = entry.epoch_ms,
+            html = entry.html,
+        ));
+    }
+    body.push_str("</section>\n");
 }
 
 /// The session's own name when there is one and `session_title` allows it, otherwise the configured title.
@@ -428,12 +474,13 @@ mod tests {
             prompt: None,
             model: None,
             session_title: None,
+            turn_id: None,
             bytes_read: 0,
         }
     }
 
     fn meta(live: bool) -> PageMeta<'static> {
-        PageMeta { cwd: None, epoch_ms: 0, live }
+        PageMeta { cwd: None, epoch_ms: 0, live, previous: &[] }
     }
 
     #[test]
@@ -533,6 +580,39 @@ mod tests {
         let auto = page(&answer("hi"), &cfg, &meta(false));
         assert!(auto.html.contains("<html lang=\"en\">"), "auto pins nothing and lets the media query decide");
         assert!(auto.html.contains("color-scheme: light dark;"));
+    }
+
+    #[test]
+    fn earlier_answers_are_listed_collapsed_under_the_newest_with_their_prompt_as_heading() {
+        let previous = [
+            history::Entry { id: "t-2".into(), epoch_ms: 2, prompt: Some("second <question>\nmore".into()), html: "<p>second answer</p>".into() },
+            history::Entry { id: "t-1".into(), epoch_ms: 1, prompt: None, html: "<p>first answer</p>".into() },
+        ];
+        let with_history = PageMeta { cwd: None, epoch_ms: 3, live: true, previous: &previous };
+        let html = page(&answer("newest answer"), &Config::default(), &with_history).html;
+
+        let newest = html.find("newest answer").unwrap();
+        let second = html.find("second answer").unwrap();
+        let first = html.find("first answer").unwrap();
+        assert!(newest < second && second < first, "newest on top, then the earlier ones newest first");
+
+        assert!(html.contains("<details class=\"previous\" data-turn=\"t-2\"><summary><h3>second &lt;question&gt; <time"), "the prompt's first line, escaped, is the heading: {html}");
+        assert!(html.contains("<h3>Response <time"), "an answer without a prompt still gets a heading");
+        assert!(!html.contains("<details class=\"previous\" data-turn=\"t-2\" open"), "earlier answers start collapsed");
+        assert!(html[..newest].matches("class=\"previous\"").count() == 0, "nothing sits above the newest answer");
+
+        let alone = page(&answer("hi"), &Config::default(), &meta(true)).html;
+        assert!(!alone.contains("Previous responses"), "no section without earlier answers");
+    }
+
+    #[test]
+    fn the_answer_alone_is_handed_back_for_the_history() {
+        let mut a = answer("the *answer*");
+        a.prompt = Some("the question".into());
+        let rendered = page(&a, &Config::default(), &meta(false));
+        assert!(rendered.answer_html.contains("<em>answer</em>"));
+        assert!(rendered.answer_html.contains("the question"));
+        assert!(!rendered.answer_html.contains("<main>"), "a fragment, not a page");
     }
 
     #[test]

@@ -46,6 +46,10 @@ pub struct Config {
     /// Directory for generated HTML. Empty means a `c2md` folder inside the system temp directory.
     pub output_dir: PathBuf,
     pub file_mode: FileMode,
+    /// How many earlier answers of the session to keep below the newest one, each collapsed under its own heading. Zero shows only the newest, as before.
+    ///
+    /// Only `overwrite` mode keeps them: in `timestamped` mode every answer already has its own page, listed by the index.
+    pub history: usize,
     /// Browser command to spawn. Empty means whatever the OS has registered for the file.
     pub browser: String,
     pub theme: Theme,
@@ -86,6 +90,7 @@ impl Default for Config {
             include_thinking: false,
             output_dir: PathBuf::new(),
             file_mode: FileMode::Overwrite,
+            history: 20,
             browser: String::new(),
             theme: Theme::Auto,
             title: "Claude Code".to_string(),
@@ -138,6 +143,7 @@ impl Config {
         if let Some(s) = v["title"].as_str() { self.title = s.to_string(); }
         if let Some(b) = v["session_title"].as_bool() { self.session_title = b; }
         if let Some(n) = v["min_chars"].as_u64() { self.min_chars = n as usize; }
+        if let Some(n) = v["history"].as_u64() { self.history = n as usize; }
         if let Some(n) = v["settle_ms"].as_u64() { self.settle_ms = n; }
         if let Some(n) = v["auto_refresh_secs"].as_u64() { self.auto_refresh_secs = n as u32; }
     }
@@ -162,6 +168,7 @@ impl Config {
         if let Ok(s) = std::env::var("C2MD_TITLE") { self.title = s; }
         if let Some(b) = env_bool("C2MD_SESSION_TITLE") { self.session_title = b; }
         if let Ok(s) = std::env::var("C2MD_MIN_CHARS") { if let Ok(n) = s.parse() { self.min_chars = n; } }
+        if let Ok(s) = std::env::var("C2MD_HISTORY") { if let Ok(n) = s.parse() { self.history = n; } }
         if let Ok(s) = std::env::var("C2MD_SETTLE_MS") { if let Ok(n) = s.parse() { self.settle_ms = n; } }
         if let Ok(s) = std::env::var("C2MD_AUTO_REFRESH_SECS") { if let Ok(n) = s.parse() { self.auto_refresh_secs = n; } }
     }
@@ -188,6 +195,7 @@ impl Config {
             "include_thinking": self.include_thinking,
             "output_dir": self.output_dir.to_string_lossy(),
             "file_mode": match self.file_mode { FileMode::Overwrite => "overwrite", FileMode::Timestamped => "timestamped" },
+            "history": self.history,
             "browser": self.browser,
             "theme": match self.theme { Theme::Auto => "auto", Theme::Light => "light", Theme::Dark => "dark" },
             "title": self.title,
