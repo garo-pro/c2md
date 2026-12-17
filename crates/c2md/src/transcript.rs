@@ -40,6 +40,8 @@ pub struct Answer {
     pub model: Option<String>,
     /// The session's name as Claude Code shows it: the `/rename` title if there is one, otherwise the generated one.
     pub session_title: Option<String>,
+    /// Identifies the turn across hook runs: the `uuid` of the human message that opened it, or of the newest assistant record when the scan never reached that far.
+    pub turn_id: Option<String>,
     /// Bytes actually read off the end of the transcript, reported by `c2md bench`.
     pub bytes_read: usize,
 }
@@ -151,6 +153,10 @@ struct Tail {
 struct Scan {
     segments: Vec<Segment>,
     prompt: Option<String>,
+    /// `uuid` of the human message that opened the turn.
+    prompt_id: Option<String>,
+    /// `uuid` of the newest assistant record, the turn's id when the human message was out of reach.
+    last_id: Option<String>,
     model: Option<String>,
     /// Newest `/rename` title seen, which always wins over a generated one.
     custom_title: Option<String>,
@@ -189,6 +195,7 @@ impl Scan {
                     continue;
                 }
                 self.prompt = user_prompt_text(&v);
+                self.prompt_id = v["uuid"].as_str().map(str::to_string);
                 // The message that opened the turn: everything the answer could contain is already in hand.
                 return true;
             }
@@ -202,6 +209,7 @@ impl Scan {
             let produced_text = self.segments[before..].iter().any(|s| !s.thinking);
 
             if self.tail.is_none() {
+                self.last_id = v["uuid"].as_str().map(str::to_string);
                 self.tail = Some(Tail {
                     stop_reason: v["message"]["stop_reason"].as_str().map(str::to_string),
                     has_text: produced_text,
@@ -260,7 +268,15 @@ impl Scan {
             return None;
         }
         let session_title = self.custom_title.or(self.ai_title);
-        Some(Answer { segments: self.segments, prompt: self.prompt, model: self.model, session_title, bytes_read: self.bytes_read })
+        let turn_id = self.prompt_id.or(self.last_id);
+        Some(Answer {
+            segments: self.segments,
+            prompt: self.prompt,
+            model: self.model,
+            session_title,
+            turn_id,
+            bytes_read: self.bytes_read,
+        })
     }
 }
 
@@ -622,6 +638,21 @@ mod tests {
         let answer = extract(&path, Scope::Turn, false, Duration::ZERO).expect("an answer");
         assert_eq!(answer.session_title.as_deref(), Some("renamed"));
         let _ = std::fs::remove_file(&path);
+    }
+
+    /// The human message's uuid names the turn, so every run of the hook for the same turn agrees on it; without one the newest assistant record stands in.
+    #[test]
+    fn the_turn_is_named_by_the_human_message_that_opened_it() {
+        let turn = [
+            r#"{"type":"user","uuid":"u-1","isSidechain":false,"origin":{"kind":"human"},"message":{"role":"user","content":"q"}}"#,
+            r#"{"type":"assistant","uuid":"a-1","isSidechain":false,"message":{"content":[{"type":"text","text":"first"}]}}"#,
+            r#"{"type":"assistant","uuid":"a-2","isSidechain":false,"message":{"content":[{"type":"text","text":"second"}]}}"#,
+        ];
+        let (answer, _) = scan(&turn.join("\n"), Scope::Turn, false);
+        assert_eq!(answer.expect("an answer").turn_id.as_deref(), Some("u-1"));
+
+        let (answer, _) = scan(&turn[1..].join("\n"), Scope::Turn, false);
+        assert_eq!(answer.expect("an answer").turn_id.as_deref(), Some("a-2"), "the newest assistant record stands in");
     }
 
     /// The whole point of the `last` fix: the answer sits in the first window, so nothing behind it is read.
