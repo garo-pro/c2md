@@ -79,6 +79,7 @@ Settings live in `~/.claude/c2md.json`, or wherever `$C2MD_CONFIG` points. Every
 | `min_chars` | `1` | Skip answers shorter than this many characters, so a one-word reply does not take over a tab. |
 | `settle_ms` | `2000` | How long to wait for Claude Code to finish writing the turn's last message before rendering. The hook is started off the same event as that write and regularly beats it to disk, which is what used to make the final answer go missing. Nothing waits when the answer is already there; this only bounds a turn that ends without any prose at all. |
 | `live_reload` | `true` | Serve the page over loopback and push updates, so the tab changes only when the answer does. |
+| `update_tone` | `false` | Play three short high ticks when a tab that is already open receives a new answer. Needs `live_reload`. See [The update tone](#the-update-tone). |
 | `port` | `0` | Port for that server. Zero lets the OS pick a free one. |
 | `server_idle_secs` | `1800` | Shut the server down after this long with no page watching and no new answers. The `SessionEnd` hook usually gets there first. |
 | `auto_refresh_secs` | `2` | Reload interval for the `file://` fallback only, used when `live_reload` is off or the server cannot start. `0` disables it. |
@@ -95,6 +96,12 @@ A `file://` page cannot do better on its own. It has no way to ask whether the f
 So c2md serves the page from a small HTTP server on 127.0.0.1 instead. The page holds an `EventSource` open and the server says nothing at all while nothing happens. When an answer lands the hook tells the server, the server sends one line, and the page fetches itself and replaces only the `main`, `header` and `footer` elements. Scroll position and selection survive untouched, and the timestamp flashes once so a change that arrives while you are reading is still noticeable.
 
 Idle cost is a single open socket and no repaints. The server starts on the first answer of a session, is reused by every later hook run, and exits on its own after `server_idle_secs` with nothing watching it. `c2md stop` ends it immediately.
+
+### The update tone
+
+With `update_tone` set to true, a tab that is already open plays three short high ticks when a new answer arrives in it. A tab that has just been opened stays quiet, and so does the `file://` fallback, which reloads on a timer and cannot tell whether anything changed.
+
+Browsers do not let a page make sound until you have clicked or pressed a key in it, unless the site is allowed to play sound. While audio is blocked, the page shows an "Enable update tone" button at the top, which unblocks it and plays the tone once. With the default `port` of `0`, a server that has been restarted has a new address, so a permission you gave the browser for the old one may not carry over.
 
 ### Ending with the session
 

@@ -65,6 +65,8 @@ pub struct Config {
     pub settle_ms: u64,
     /// Serve the page from a loopback server that pushes updates, so the tab changes only when the answer actually does.
     pub live_reload: bool,
+    /// Play a short tone when an already open page receives a new answer. Only a served page can do this.
+    pub update_tone: bool,
     /// Port for that server. Zero lets the OS pick a free one, which is what you want unless a firewall rule needs a fixed number.
     pub port: u16,
     /// Shut the server down after this many seconds with no page watching it and no new answers.
@@ -98,6 +100,7 @@ impl Default for Config {
             min_chars: 1,
             settle_ms: 2000,
             live_reload: true,
+            update_tone: false,
             port: 0,
             server_idle_secs: 1800,
             auto_refresh_secs: 2,
@@ -133,6 +136,7 @@ impl Config {
         if let Some(b) = v["log"].as_bool() { self.log = b; }
         if let Some(b) = v["notify"].as_bool() { self.notify = b; }
         if let Some(b) = v["live_reload"].as_bool() { self.live_reload = b; }
+        if let Some(b) = v["update_tone"].as_bool() { self.update_tone = b; }
         if let Some(n) = v["port"].as_u64() { self.port = n as u16; }
         if let Some(n) = v["server_idle_secs"].as_u64() { self.server_idle_secs = n; }
         if let Some(s) = v["scope"].as_str() { self.scope = parse_scope(s).unwrap_or(self.scope); }
@@ -158,6 +162,7 @@ impl Config {
         if let Some(b) = env_bool("C2MD_LOG") { self.log = b; }
         if let Some(b) = env_bool("C2MD_NOTIFY") { self.notify = b; }
         if let Some(b) = env_bool("C2MD_LIVE_RELOAD") { self.live_reload = b; }
+        if let Some(b) = env_bool("C2MD_UPDATE_TONE") { self.update_tone = b; }
         if let Ok(s) = std::env::var("C2MD_PORT") { if let Ok(n) = s.parse() { self.port = n; } }
         if let Ok(s) = std::env::var("C2MD_SERVER_IDLE_SECS") { if let Ok(n) = s.parse() { self.server_idle_secs = n; } }
         if let Ok(s) = std::env::var("C2MD_SCOPE") { if let Some(v) = parse_scope(&s) { self.scope = v; } }
@@ -203,6 +208,7 @@ impl Config {
             "min_chars": self.min_chars,
             "settle_ms": self.settle_ms,
             "live_reload": self.live_reload,
+            "update_tone": self.update_tone,
             "port": self.port,
             "server_idle_secs": self.server_idle_secs,
             "auto_refresh_secs": self.auto_refresh_secs,

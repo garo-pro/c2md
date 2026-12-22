@@ -80,6 +80,9 @@ pub fn page(answer: &Answer, cfg: &Config, meta: &PageMeta) -> Page {
         String::new()
     };
 
+    // The page reads this from each newly fetched copy of itself, so changing the setting reaches a tab that is already open.
+    let tone_meta = if meta.live && cfg.update_tone { "<meta name=\"c2md-tone\" content=\"on\">\n" } else { "" };
+
     let nonce = nonce();
     let highlight = if cfg.code_highlight { highlight_snippet(cfg.theme, &nonce) } else { String::new() };
 
@@ -116,7 +119,7 @@ pub fn page(answer: &Answer, cfg: &Config, meta: &PageMeta) -> Page {
 <meta charset="utf-8">
 <meta http-equiv="Content-Security-Policy" content="{csp}">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-{version_meta}{refresh}<title>{title}</title>
+{version_meta}{tone_meta}{refresh}<title>{title}</title>
 <style nonce="{nonce}">
 :root {{ color-scheme: {color_scheme}; --bg:#fdfdfc; --fg:#20201d; --muted:#6b6a63; --rule:#e4e2dd; --code-bg:#f4f3f0; --accent:#b85c2e; --link:#1a6b8f; }}
 @media (prefers-color-scheme: dark) {{ :root:not([data-theme="light"]) {{ --bg:#161614; --fg:#e6e4de; --muted:#9a978d; --rule:#2e2d29; --code-bg:#201f1c; --accent:#e08a55; --link:#66b8d8; }} }}
@@ -156,6 +159,8 @@ details.previous > summary time {{ font-size:.8rem; font-weight:400; color:var(-
 @keyframes c2md-flash {{ from {{ background: var(--code-bg); }} to {{ background: transparent; }} }}
 body.c2md-updated header time {{ animation: c2md-flash 1.2s ease-out; border-radius:4px; }}
 @media (prefers-reduced-motion: reduce) {{ body.c2md-updated header time {{ animation: none; }} }}
+button.sound {{ font:inherit; font-size:.8rem; margin:0 0 1rem; padding:.3rem .7rem; color:var(--fg); background:var(--code-bg); border:1px solid var(--rule); border-radius:6px; cursor:pointer; }}
+button.sound[hidden] {{ display:none; }}
 footer {{ margin-top:3rem; padding-top:.75rem; border-top:1px solid var(--rule); display:flex; gap:1rem; flex-wrap:wrap; font-size:.75rem; color:var(--muted); }}
 </style>
 </head>
@@ -201,6 +206,68 @@ footer {{ margin-top:3rem; padding-top:.75rem; border-top:1px solid var(--rule);
   var version = tag ? tag.content : "";
   var busy = false;
 
+  // The update tone: three short high ticks, synthesised here so there is no audio file to ship or fetch.
+  // Browsers keep audio suspended until the page has been clicked or typed in, unless the site is allowed to play sound, so while it is suspended a button offers to turn it on.
+  var audio = null;
+  var button = null;
+
+  function wantsTone(doc) {{
+    return !!doc.querySelector('meta[name="c2md-tone"]');
+  }}
+
+  function showButton() {{
+    if (button) button.hidden = !audio || audio.state === "running";
+  }}
+
+  function playTone() {{
+    // Nothing is scheduled while suspended, or the ticks would all sound later, whenever audio was first allowed.
+    if (!audio || audio.state !== "running") return;
+    for (var i = 0; i < 3; i++) {{
+      var at = audio.currentTime + 0.02 + i * 0.11;
+      var osc = audio.createOscillator();
+      var gain = audio.createGain();
+      osc.frequency.value = 2093;
+      gain.gain.setValueAtTime(0, at);
+      gain.gain.linearRampToValueAtTime(0.5, at + 0.002);
+      gain.gain.setTargetAtTime(0, at + 0.002, 0.02);
+      osc.connect(gain).connect(audio.destination);
+      osc.start(at);
+      osc.stop(at + 0.07);
+    }}
+  }}
+
+  function setUpTone(wanted) {{
+    var Context = window.AudioContext || window.webkitAudioContext;
+    if (!wanted || !Context) {{
+      if (button) button.remove();
+      button = null;
+      return;
+    }}
+    if (!audio) {{
+      audio = new Context();
+      audio.onstatechange = showButton;
+    }}
+    if (!button) {{
+      button = document.createElement("button");
+      button.type = "button";
+      button.className = "sound";
+      button.textContent = "Enable update tone";
+      // Playing it straight away confirms that it worked and lets the listener learn the sound.
+      button.onclick = function () {{ audio.resume().then(playTone); }};
+      document.querySelector(".wrap").prepend(button);
+    }}
+    showButton();
+  }}
+
+  // Any click or key press is enough for the browser to allow audio. The button is left to its own handler, so it is not hidden from under a pointer before the click lands.
+  function unlock(e) {{
+    if (button && audio && e.target !== button && audio.state !== "running") audio.resume().catch(function () {{}});
+  }}
+  addEventListener("pointerdown", unlock);
+  addEventListener("keydown", unlock);
+
+  setUpTone(wantsTone(document));
+
   async function refresh() {{
     if (busy) return;
     busy = true;
@@ -228,6 +295,9 @@ footer {{ margin-top:3rem; padding-top:.75rem; border-top:1px solid var(--rule);
       document.body.classList.remove("c2md-updated");
       void document.body.offsetWidth;
       document.body.classList.add("c2md-updated");
+
+      setUpTone(wantsTone(doc));
+      if (wantsTone(doc)) playTone();
     }} catch (e) {{
     }} finally {{
       busy = false;
@@ -259,6 +329,7 @@ footer {{ margin-top:3rem; padding-top:.75rem; border-top:1px solid var(--rule);
         csp = csp(cfg, &nonce),
         nonce = nonce,
         version_meta = version_meta,
+        tone_meta = tone_meta,
         theme_attr = theme_attr,
         color_scheme = color_scheme,
         refresh = refresh,
@@ -550,6 +621,15 @@ mod tests {
         let local = page(&answer("hi"), &cfg, &meta(false));
         assert!(local.html.contains("http-equiv=\"refresh\""), "a file:// page has only the timer");
         assert!(!local.html.contains(VERSION_TOKEN), "and no server to stamp a version");
+    }
+
+    #[test]
+    fn the_tone_is_asked_for_only_when_switched_on_and_the_page_is_served() {
+        let on = Config { update_tone: true, ..Config::default() };
+        let asked = "<meta name=\"c2md-tone\"";
+        assert!(page(&answer("hi"), &on, &meta(true)).html.contains(asked));
+        assert!(!page(&answer("hi"), &on, &meta(false)).html.contains(asked), "a file:// page cannot tell an update from a timed reload");
+        assert!(!page(&answer("hi"), &Config::default(), &meta(true)).html.contains(asked), "off unless asked for");
     }
 
     #[test]
